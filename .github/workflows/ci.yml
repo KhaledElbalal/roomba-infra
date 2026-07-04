@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: roomba_test
+          POSTGRES_PASSWORD: roomba_test
+          POSTGRES_DB: roomba_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      RAILS_ENV: test
+      DATABASE_URL: postgres://roomba_test:roomba_test@localhost:5432/roomba_test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          working-directory: roomba
+          bundler-cache: true
+
+      - name: Rubocop
+        working-directory: roomba
+        run: bundle exec rubocop
+
+      - name: DB setup
+        working-directory: roomba
+        run: bundle exec rails db:schema:load
+
+      - name: RSpec
+        working-directory: roomba
+        run: bundle exec rspec

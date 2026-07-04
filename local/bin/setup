@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$SCRIPT_DIR"
+
+RUN_DB_PREPARE="false"
+for arg in "$@"; do
+  case "$arg" in
+    --db) RUN_DB_PREPARE="true" ;;
+    -h|--help)
+      echo "Usage: ./bin/setup [--db]"
+      echo "  --db   also run 'docker compose run --rm backend bin/rails db:prepare'"
+      exit 0
+      ;;
+    *) echo "Unknown option: $arg" >&2; exit 1 ;;
+  esac
+done
+
+if [[ -f .env ]]; then
+  echo "✓ .env already exists — leaving it untouched."
+else
+  cp .env.example .env
+  echo "⚠  Created .env from .env.example — it is EMPTY of real secrets."
+  echo "   Fill it in before running ./bin/dev (see steps below)."
+fi
+
+cat <<'EOF'
+
+Next steps
+──────────
+1. In the Neon Console: enable **Neon Auth** on your project.
+2. Create (or note) a persistent **dev branch** for local development.
+3. Edit .env and fill in:
+     - NEON_API_KEY, NEON_PROJECT_ID, NEON_BRANCH_ID   (Neon platform)
+     - NEON_AUTH_BASE_URL, NEON_AUTH_COOKIE_SECRET      (frontend; cookie secret: openssl rand -hex 32)
+     - NEON_AUTH_JWKS_URL, NEON_AUTH_ISSUER, NEON_AUTH_AUDIENCE  (backend)
+     - SECRET_KEY_BASE                                  (openssl rand -hex 64)
+4. Start the stack:
+     ./bin/dev
+   Then verify:
+     curl -s    localhost:3000/up        # -> 200
+     curl -i    localhost:3000/api/me    # -> 401 (no token)
+     open       http://localhost:3001    # sign in -> /dashboard shows /api/me JSON
+
+EOF
+
+if [[ "$RUN_DB_PREPARE" == "true" ]]; then
+  echo "Running database prepare via the backend container..."
+  docker compose run --rm backend bin/rails db:prepare
+  echo "✓ db:prepare complete."
+else
+  echo "Tip: after filling .env, run './bin/setup --db' to prepare the database,"
+  echo "     or just './bin/dev' (the dev container runs db:prepare on boot)."
+fi

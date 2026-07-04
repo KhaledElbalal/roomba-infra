@@ -1,0 +1,67 @@
+name: roomba
+
+services:
+  neon-local:
+    image: neondatabase/neon_local:latest
+    env_file: .env
+    environment:
+      NEON_API_KEY: ${NEON_API_KEY}
+      NEON_PROJECT_ID: ${NEON_PROJECT_ID}
+      BRANCH_ID: ${NEON_BRANCH_ID}
+      DELETE_BRANCH: "false"
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U neon || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  backend:
+    build:
+      context: ../../roomba
+      dockerfile: Dockerfile.dev
+    env_file: .env
+    environment:
+      RAILS_ENV: development
+      DATABASE_URL: postgres://neon:npg@neon-local:5432/roomba?sslmode=require
+      FRONTEND_ORIGIN: http://localhost:3001
+      NEON_AUTH_JWKS_URL: ${NEON_AUTH_JWKS_URL}
+      NEON_AUTH_ISSUER: ${NEON_AUTH_ISSUER}
+      NEON_AUTH_AUDIENCE: ${NEON_AUTH_AUDIENCE}
+      NEON_AUTH_BRIDGE_SECRET: ${NEON_AUTH_BRIDGE_SECRET}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      RAILS_EXTRA_HOSTS: backend
+    ports:
+      - "3000:3000"
+    depends_on:
+      neon-local:
+        condition: service_healthy
+    volumes:
+      - ../../roomba:/rails
+      - bundle:/usr/local/bundle
+
+  frontend:
+    build:
+      context: ../../roomba-frontend
+      dockerfile: Dockerfile.dev
+    env_file: .env
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:3000
+      NEON_AUTH_BASE_URL: ${NEON_AUTH_BASE_URL}
+      NEON_AUTH_COOKIE_SECRET: ${NEON_AUTH_COOKIE_SECRET}
+      NEON_AUTH_BRIDGE_SECRET: ${NEON_AUTH_BRIDGE_SECRET}
+    ports:
+      - "3001:3001"
+    depends_on:
+      - backend
+    volumes:
+      - ../../roomba-frontend:/app
+      - frontend_node_modules:/app/node_modules
+      - frontend_next:/app/.next
+
+volumes:
+  bundle:
+  frontend_node_modules:
+  frontend_next:

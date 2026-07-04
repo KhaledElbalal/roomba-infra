@@ -1,0 +1,4 @@
+# Local secrets — never commit. The committed template is .env.example.
+.env
+.env.*
+!.env.example

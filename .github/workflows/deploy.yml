@@ -1,0 +1,107 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Login to ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set image tag
+        id: tag
+        run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push API image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPO: ${{ vars.ECR_API_REPO }}
+          TAG: ${{ steps.tag.outputs.sha }}
+        run: |
+          docker build -f roomba/Dockerfile.api -t "$REGISTRY/$REPO:$TAG" roomba/
+          docker push "$REGISTRY/$REPO:$TAG"
+
+      - name: Build and push agent image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPO: ${{ vars.ECR_AGENT_REPO }}
+          TAG: ${{ steps.tag.outputs.sha }}
+        run: |
+          docker build -f roomba/Dockerfile.agent -t "$REGISTRY/$REPO:$TAG" roomba/
+          docker push "$REGISTRY/$REPO:$TAG"
+
+      - name: Register new agent task definition
+        id: task-def
+        env:
+          ECS_EXEC_ROLE_ARN: ${{ vars.ECS_EXEC_ROLE_ARN }}
+          ECS_AGENT_TASK_ROLE_ARN: ${{ vars.ECS_AGENT_TASK_ROLE_ARN }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPO: ${{ vars.ECR_AGENT_REPO }}
+          TAG: ${{ steps.tag.outputs.sha }}
+        run: |
+          NEW_IMAGE="$REGISTRY/$REPO:$TAG"
+          TASK_DEF=$(aws ecs describe-task-definition \
+            --task-definition roomba-agent \
+            --query taskDefinition \
+            --output json | \
+            jq 'del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.placementConstraints,.compatibilities,.registeredAt,.registeredBy) |
+                .containerDefinitions[0].image = $image' \
+            --arg image "$NEW_IMAGE")
+          echo "task_def_arn=$(aws ecs register-task-definition \
+            --cli-input-json "$TASK_DEF" \
+            --query taskDefinition.taskDefinitionArn \
+            --output text)" >> "$GITHUB_OUTPUT"
+
+      - name: Update App Runner service image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPO: ${{ vars.ECR_API_REPO }}
+          TAG: ${{ steps.tag.outputs.sha }}
+        run: |
+          SERVICE_ARN=$(aws apprunner list-services \
+            --query 'ServiceSummaryList[?ServiceName==`roomba-api-prod`].ServiceArn' \
+            --output text)
+          aws apprunner update-service \
+            --service-arn "$SERVICE_ARN" \
+            --source-configuration "{
+              \"ImageRepository\": {
+                \"ImageIdentifier\": \"$REGISTRY/$REPO:$TAG\",
+                \"ImageRepositoryType\": \"ECR\",
+                \"ImageConfiguration\": {\"Port\": \"3000\"}
+              }
+            }"
+
+      - name: Start deployment and wait for RUNNING
+        run: |
+          SERVICE_ARN=$(aws apprunner list-services \
+            --query 'ServiceSummaryList[?ServiceName==`roomba-api-prod`].ServiceArn' \
+            --output text)
+          aws apprunner start-deployment --service-arn "$SERVICE_ARN"
+          for i in $(seq 1 30); do
+            STATUS=$(aws apprunner describe-service \
+              --service-arn "$SERVICE_ARN" \
+              --query Service.Status \
+              --output text)
+            echo "[$i/30] status: $STATUS"
+            if [ "$STATUS" = "RUNNING" ]; then exit 0; fi
+            sleep 20
+          done
+          echo "Timed out waiting for App Runner service to reach RUNNING"
+          exit 1
